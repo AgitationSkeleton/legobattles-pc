@@ -6831,30 +6831,40 @@ def apply(runner_dir, imgui_dir):
           '// (cpu, addr) and dropped whenever the bank list changes: the',
           '// generation is bumped by nds_register_dispatch and by runtime_init\'s',
           '// clear.',
+          '//',
+          '// docs/508: an open-addressed table of 4096, not a list of 64. With more',
+          '// than 64 overrides asking (there are well over that now), the old memo',
+          '// evicted on every miss and each eviction rescanned the ~10 MB of rows:',
+          '// 11% of the main thread at 3440x1440. Linear probing, keyed by',
+          '// (addr, cpu); the whole table is dropped when the generation moves.',
           'uint32_t g_lb_dispatch_gen = 1u;',
           'extern "C" void (*lb_dispatch_original(int cpu, uint32_t addr))(void) {',
-          '    struct Memo { uint32_t gen, addr; int cpu; void (*fn)(void); };',
-          '    static Memo memo[64];',
+          '    struct Memo { uint32_t addr; int cpu; void (*fn)(void); bool used; };',
+          '    static Memo memo[4096];',
+          '    static uint32_t memo_gen = 0u;',
           '    static unsigned memo_n = 0u;',
           '    cpu &= 1;',
-          '    for (unsigned k = 0; k < memo_n; ++k)',
-          '        if (memo[k].addr == addr && memo[k].cpu == cpu &&',
-          '            memo[k].gen == g_lb_dispatch_gen)',
-          '            return memo[k].fn;',
+          '    if (memo_gen != g_lb_dispatch_gen) {',
+          '        for (Memo& m : memo) m.used = false;',
+          '        memo_gen = g_lb_dispatch_gen;',
+          '        memo_n = 0u;',
+          '    }',
+          '    const unsigned mask = (unsigned)(sizeof memo / sizeof memo[0]) - 1u;',
+          '    unsigned h = ((addr >> 1) * 2654435761u + (unsigned)cpu) & mask;',
+          '    for (unsigned probe = 0; probe <= mask; ++probe, h = (h + 1u) & mask) {',
+          '        if (!memo[h].used) break;',
+          '        if (memo[h].addr == addr && memo[h].cpu == cpu) return memo[h].fn;',
+          '    }',
           '    const CpuCtx& c = g_ctx[cpu];',
           '    void (*found)(void) = nullptr;',
           '    for (const DispatchBank& bank : c.banks)',
           '        for (unsigned i = 0; i < bank.len; ++i)',
           '            if (bank.table[i].addr == addr && bank.table[i].fn)',
           '                found = bank.table[i].fn;',
-          '    unsigned slot = memo_n;',
-          '    for (unsigned k = 0; k < memo_n; ++k)',
-          '        if (memo[k].addr == addr && memo[k].cpu == cpu) { slot = k; break; }',
-          '    if (slot == memo_n) {',
-          '        if (memo_n < sizeof memo / sizeof memo[0]) ++memo_n;',
-          '        else slot = addr % memo_n;  /* full: evicting costs one rescan */',
+          '    if (memo_n < (mask + 1u) * 3u / 4u && !memo[h].used) {   /* h is the free slot the probe stopped at */',
+          '        memo[h] = Memo{addr, cpu, found, true};',
+          '        ++memo_n;',
           '    }',
-          '    memo[slot] = Memo{g_lb_dispatch_gen, addr, cpu, found};',
           '    return found;',
           '}',
           ''],
@@ -7084,15 +7094,51 @@ def apply(runner_dir, imgui_dir):
             "                   -- and under sustained overload it catches up in\n"
             "                   bursts of back-to-back presents, which reads worse\n"
             "                   than a slightly lower rate. Restart it is. */\n"
-            "                if (lb_deadline == 0 || lb_now > lb_deadline ||\n"
+            "                /* docs/513: EXCEPT ONE LATE FRAME UNDER THE PICTURE\n"
+            "                   HOLD. At steady 30 Hz a pass's guest work lands in\n"
+            "                   the frame that shows its picture and the next frame\n"
+            "                   is nearly idle. Restarting made each picture last\n"
+            "                   the overrun plus a whole period (46-52 fps at\n"
+            "                   3440x1440). One late frame keeps the schedule, so\n"
+            "                   the light frame after it lands back on time and\n"
+            "                   the field's pictures stay 33.3 ms apart; a second\n"
+            "                   late frame in a row restarts as before.\n"
+            "                   The frame that shows a new field picture also\n"
+            "                   presents a learned delay later (lb_pair_l: the\n"
+            "                   largest recent lateness, decaying 0.05 ms a\n"
+            "                   picture, at most 12 ms), so pictures land on an\n"
+            "                   even 33.3 ms grid although that frame's work\n"
+            "                   varies by a few ms. */\n"
+            "                static int lb_late_run = 0;\n"
+            "                static uint64_t lb_pair_l = 0;\n"
+            "                const bool lb_pair = !lb_short && lb_pace_pair_keep();\n"
+            "                const bool lb_field = lb_pair && lb_deadline != 0 && lb_pace_field_frame();\n"
+            "                if (!lb_pair) lb_pair_l = 0;\n"
+            "                if (lb_field) {\n"
+            "                    if (lb_now > lb_deadline && lb_now - lb_deadline > lb_pair_l)\n"
+            "                        lb_pair_l = lb_now - lb_deadline;\n"
+            "                    const uint64_t lb_cap = frequency * 12u / 1000u;\n"
+            "                    if (lb_pair_l > lb_cap) lb_pair_l = lb_cap;\n"
+            "                }\n"
+            "                const uint64_t lb_ptarget = lb_deadline + (lb_field ? lb_pair_l : 0u);\n"
+            "                if (lb_field) {\n"
+            "                    const uint64_t lb_dec = frequency / 20000u;   /* 0.05 ms */\n"
+            "                    lb_pair_l = lb_pair_l > lb_dec ? lb_pair_l - lb_dec : 0u;\n"
+            "                }\n"
+            "                const bool lb_late = lb_deadline != 0 && lb_now > lb_ptarget;\n"
+            "                const bool lb_keep = lb_late && lb_pair && lb_late_run == 0 &&\n"
+            "                    lb_now - lb_deadline < lb_period;\n"
+            "                lb_late_run = lb_late ? lb_late_run + 1 : 0;\n"
+            "                uint64_t lb_wait_to = lb_ptarget;\n"
+            "                if (lb_deadline == 0 || (lb_late && !lb_keep) ||\n"
             "                    lb_short)\n"
-            "                    lb_deadline = lb_now;   /* late: present now */\n"
+            "                    lb_deadline = lb_wait_to = lb_now;   /* late: present now */\n"
             "                const uint64_t lb_spin = frequency / 500u;  /* 2 ms */\n"
-            "                while (lb_now + lb_spin < lb_deadline) {\n"
+            "                while (lb_now + lb_spin < lb_wait_to) {\n"
             "                    SDL_Delay(1);\n"
             "                    lb_now = SDL_GetPerformanceCounter();\n"
             "                }\n"
-            "                while (lb_now < lb_deadline)\n"
+            "                while (lb_now < lb_wait_to)\n"
             "                    lb_now = SDL_GetPerformanceCounter();\n"
             "                lb_deadline += lb_period;\n"
             "                phase_drain_ticks += lb_now - lb_w0;   /* idle */\n"
@@ -12369,6 +12415,8 @@ def apply(runner_dir, imgui_dir):
             "extern \"C\" const uint32_t* lb_comp_join(uint16_t* width);\n"
             "extern \"C\" void lb_comp_stats(unsigned long long* frames, unsigned long long* barriers);\n"
             "extern \"C\" int lb_picture_hold_frame(const uint32_t* top, const uint32_t* bot, unsigned tw, unsigned bw, int th, int bh, int field);   /* docs/508 */\n"
+            "extern \"C\" int lb_pace_pair_keep(void);   /* docs/513 */\n"
+            "extern \"C\" int lb_pace_field_frame(void);   /* docs/513 */\n"
             "int lb_present_src_w[2] = {0, 0};   /* legobattles-decomp */\n")
     done.append("gpu2d/frontend: the composite's rows overlapped with the next frame (docs/484)")
 

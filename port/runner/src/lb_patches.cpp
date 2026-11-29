@@ -3689,7 +3689,15 @@ static void lb_governor_pass(void) {
         const uint64_t target = 2ull * kF * (two ? pct2 : pct1) / 100ull;
         uint64_t q = target * 256ull / wmax;
         if (q < 64u) q = 64u;                                  // 4x the DS's clock at most
-        if (q > 256u) q = 256u;
+        // docs/508 experiment: LB_GOV2SLOW=<share> lets the clock go BELOW the
+        // DS's (a share over 256), so a light pass also spans both frames and
+        // its host work is split between them.
+        static const uint64_t slow_cap = [] {
+            const char* v = std::getenv("LB_GOV2SLOW");
+            const int n = v ? std::atoi(v) : 256;
+            return (uint64_t)(n < 256 ? 256 : (n > 768 ? 768 : n));
+        }();
+        if (q > slow_cap) q = slow_cap;
         g_gov_q8 = (unsigned)q;
         return;
     }
@@ -3733,6 +3741,16 @@ static void lb_governor_pass(void) {
 // turns it off; 1 (default) and 2 are the two phases (measurements).
 static uint32_t g_hold_start_vb = 0u;
 static bool g_hold_have = false;
+static bool g_hold_engaged = false;   // docs/513: the hold's conditions held last frame
+// docs/513: the frontend's pacer keeps its schedule through one late frame
+// while the hold is engaged. LB_PACE_PAIR=0 turns that off (measurements).
+extern "C" int lb_pace_pair_keep(void) {
+    static const bool on = [] {
+        const char* v = std::getenv("LB_PACE_PAIR");
+        return !(v && v[0] == '0');
+    }();
+    return on && g_hold_engaged ? 1 : 0;
+}
 static int picture_hold_mode(void) {
     static const int m = [] {
         const char* v = std::getenv("LB_PICTURE_HOLD");
@@ -3758,9 +3776,11 @@ extern "C" int lb_picture_hold_frame(const uint32_t* top, const uint32_t* bot, u
     const uint32_t* fp = field ? bot : top;
     bool hold = false;
     const int mode = picture_hold_mode();
+    g_hold_engaged = false;
     if (mode && have && g_hold_have && fw == lw && fh == lh && lb_cadence_effective() == 30) {
         int cx = 0, cy = 0;
         if (lb_field_camera(&cx, &cy)) {
+            g_hold_engaged = true;
             const int32_t d = (int32_t)(bus_read_u32(kVBlankCounter) - g_hold_start_vb);
             if (d >= -3 && d <= 4) hold = ((d & 1) != 0) == (mode == 1);
         }
@@ -3778,21 +3798,44 @@ extern "C" int lb_picture_hold_frame(const uint32_t* top, const uint32_t* bot, u
             for (size_t i = 0; i < n; i += 97) h = (h ^ fp[i]) * 1099511628211ull;
         }
         ++since_change;
+        // docs/513: and how far apart in wall time (the upload is right
+        // after the pacing wait, so this is the present's time).
+        static uint64_t last_t = 0;
+        static unsigned wall[5] = {};
         if (h != last_h) {
             ++hist[since_change < 5 ? since_change : 5];
             since_change = 0;
             last_h = h;
+            const uint64_t t = SDL_GetPerformanceCounter();
+            if (last_t) {
+                const double ms = (double)(t - last_t) * 1000.0 / (double)SDL_GetPerformanceFrequency();
+                ++wall[ms < 30.0 ? 0 : ms < 37.0 ? 1 : ms < 45.0 ? 2 : ms < 55.0 ? 3 : 4];
+            }
+            last_t = t;
         }
         if (++frames >= 600u) {
-            std::fprintf(stderr, "[lb_hold] field picture changes %u/%u/%u/%u/%u frames apart (1/2/3/4/5+), hold %s\n",
-                         hist[1], hist[2], hist[3], hist[4], hist[5], mode ? "on" : "off");
+            std::fprintf(stderr, "[lb_hold] field picture changes %u/%u/%u/%u/%u frames apart (1/2/3/4/5+), hold %s; "
+                         "wall <30/30-37/37-45/45-55/55+ ms: %u/%u/%u/%u/%u\n",
+                         hist[1], hist[2], hist[3], hist[4], hist[5], mode ? "on" : "off",
+                         wall[0], wall[1], wall[2], wall[3], wall[4]);
             std::fflush(stderr);
             for (unsigned& x : hist) x = 0;
+            for (unsigned& x : wall) x = 0;
             frames = 0;
         }
     }
     if (!hold) { lw = fw; lh = fh; have = true; }
     return hold ? (field ? 2 : 1) : 0;
+}
+// docs/513: whether this frame's upload will take a new field picture (the
+// hold's own test, asked by the pacer before the upload). The pacer presents
+// that frame a learned delay later, so the pictures land evenly.
+extern "C" int lb_pace_field_frame(void) {
+    if (!g_hold_engaged || !g_hold_have) return 0;
+    const int32_t d = (int32_t)(bus_read_u32(kVBlankCounter) - g_hold_start_vb);
+    if (d < -3 || d > 4) return 1;
+    const bool hold = ((d & 1) != 0) == (picture_hold_mode() == 1);
+    return hold ? 0 : 1;
 }
 
 #ifndef LB_PACEK_DEFAULT

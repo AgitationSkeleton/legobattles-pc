@@ -351,6 +351,9 @@ int g_raster_band_y = 0;
 // icon also covers keeps its hole.
 uint32_t g_refog[24];
 uint32_t g_keephole[24];
+// docs/508: every HUD-depth quad on the native screen this frame, moved or
+// not (the scan can skip a quad for reasons of its own; its hole stays).
+uint32_t g_allhud[24];
 
 // ONE CELL OF SLACK ON EVERY SIDE. The cartridge marks a piece's cells from
 // its LOGICAL rect (the sprite's size field); the render list only has the
@@ -362,7 +365,10 @@ uint32_t g_keephole[24];
 // can never open or close a hole of its own.
 void mark_ui_cells(uint32_t* grid, int x, int y, int w, int h) {
     if (w <= 0 || h <= 0) return;
-    x -= 8; y -= 8; w += 16; h += 16;
+    // docs/508: two pixels, not a cell. A whole cell kept the cells around
+    // a command icon open: a strip of ground above the move cursor where the
+    // cartridge's mark ran a row past it (the long-standing "cursor hole").
+    x -= 2; y -= 2; w += 4; h += 4;
     int cx0 = (x - 4) >> 3, cx1 = (x - 4 + w) >> 3;   // arithmetic shifts,
     int cy0 = y >> 3, cy1 = (y + h) >> 3;            // as the cartridge's
     if (cx0 < 0) cx0 = 0;
@@ -1048,6 +1054,7 @@ static void lb_hud_scan_boxes(int output_width, int output_height, int band,
     // docs/348: before any early return, so no path leaves last frame's.
     std::memset(g_refog, 0, sizeof g_refog);
     std::memset(g_keephole, 0, sizeof g_keephole);
+    std::memset(g_allhud, 0, sizeof g_allhud);
     g_reject_n = 0;
     g_off_n = 0;
     g_hud_seen = 0;
@@ -1260,6 +1267,7 @@ static void lb_hud_scan_boxes(int output_width, int output_height, int band,
         q[qn].group = qn;
         q[qn].tex = p.tex_param;
         q[qn].cmd = p.min_z == 4275712u;   // a command icon (see above)
+        mark_ui_cells(g_allhud, nx0, ny0, nx1 - nx0, ny1 - ny0);   // docs/508
         ++qn;
     }
 
@@ -2000,7 +2008,17 @@ static void lb_hud_scan_boxes(int output_width, int output_height, int band,
         mark_ui_cells(moved ? g_refog : g_keephole, b.sx0 - extra,
                       b.y0 - extra_y, b.sx1 - b.sx0, b.y1 - b.y0);
     }
-    for (int cy = 0; cy < 24; ++cy) g_refog[cy] &= ~g_keephole[cy];
+    // docs/508: EVERY HOLE NOTHING NEEDS NOW, not only those under a moved
+    // element. The cartridge's punch grid is from its own last mark pass, so
+    // while a drawer slides it holds cells of the drawer's earlier steps that
+    // no element of this frame covers: drawer-shaped holes that stayed until
+    // the fog was next rewritten. A cell stays open only under an element at
+    // its native place, a command icon, or a HUD quad that is not part of a
+    // moved element.
+    for (int cy = 0; cy < 24; ++cy) {
+        const uint32_t keep = g_keephole[cy] | (g_allhud[cy] & ~g_refog[cy]);
+        g_refog[cy] = ~keep;
+    }
 
     // LB_HUDTRACE=N (docs/385): every composite whose ELEMENTS differ from the
     // previous one's, one line each -- native box, move, quads -- plus what

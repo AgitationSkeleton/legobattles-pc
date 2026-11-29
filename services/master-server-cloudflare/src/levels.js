@@ -1041,8 +1041,20 @@ export class Levels extends DurableObject {
     const at = this.sectionOf(b.channel_id);
     const a = b.args && typeof b.args === 'object' ? b.args : {};
     const say = (t) => json(200, { ok: true, reply: String(t).slice(0, 1900) });
-    if (!at) return say('These commands work only in the moderation channels.');
     const cmd = String(b.command || '');
+    // SG-0151: /lbannounce, in its own channel only (NEWS_CHANNEL). The
+    // announcements live in the Directory (index.js, newsInternal).
+    if (cmd.startsWith('news_')) {
+      if (String(b.channel_id || '') !== String(env.NEWS_CHANNEL || '1576133071181189151'))
+        return say('Announcements are posted in the announcements channel only.');
+      const op = cmd.slice(5);
+      const r = await env.DIRECTORY.get(env.DIRECTORY.idFromName('directory')).fetch('https://directory/internal/news', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ op, id: a.id, title: a.title, text: a.text, by: a.by }) });
+      const d = await r.json().catch(() => ({}));
+      return json(200, { ok: !!d.ok, reply: d.ok ? 'Done.' : String(d.error || 'The server refused.'), news: d.news || null });
+    }
+    if (!at) return say('These commands work only in the moderation channels.');
     const here = (s) => at === 'all' || at === s;
 
     if (['users', 'user', 'ban', 'unban', 'purge'].includes(cmd)) {

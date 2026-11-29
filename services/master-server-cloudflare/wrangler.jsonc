@@ -85,6 +85,8 @@
 		"AUTH_BASE": "https://lbserver.viosarcade.xyz",
 		"UNITS_CHANNEL": "1573499937814216846",
 		"ACCOUNTS_CHANNEL": "1573499790715523072",
+		// SG-0151: the bot's /lbannounce works in this channel only.
+		"NEWS_CHANNEL": "1576133071181189151",
 		// docs/503: every map, unit and account message is mirrored here too
 		// (the original submissions channel, in the other server).
 		"MIRROR_CHANNEL": "1560706993533091890",

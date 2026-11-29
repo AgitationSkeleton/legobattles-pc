@@ -149,6 +149,7 @@ void lb_field_camera_rect(const LbFieldInfo* info, int* x, int* y);
 // screen. Measured from the game's rendering rather than assumed; see the
 // constants in lb_field.cpp and docs/180.
 void lb_field_map_to_minimap(int map_x, int map_y, float* mm_x, float* mm_y);
+int  lb_field_map_to_minimap_exact(float map_x, float map_y, float* mm_x, float* mm_y, float* ex, float* ey);   /* docs/508 */
 
 // 1 if the player has explored this metatile cell, read back from the
 // cartridge's own minimap (docs/189). 1 when unknown, so nothing is hidden

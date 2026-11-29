@@ -7435,6 +7435,18 @@ static bool v2_live_box(float* ax, float* ay, float* bx, float* by) {
         }
     }
     if (!have) return false;
+    // docs/508: the cartridge's own mapping for this map's size, and the box
+    // kept on the map: a wide view at a map's corner reaches past its edge,
+    // and on a custom map of another size the fit drew it off the minimap.
+    float ex = 0.0f, ey = 0.0f;
+    if (lb_field_map_to_minimap_exact(vx0, vy0, ax, ay, &ex, &ey) &&
+        lb_field_map_to_minimap_exact(vx1, vy1, bx, by, nullptr, nullptr)) {
+        *ax = std::clamp(*ax, 136.0f, ex);
+        *bx = std::clamp(*bx, 136.0f, ex);
+        *ay = std::clamp(*ay, 40.0f, ey);
+        *by = std::clamp(*by, 40.0f, ey);
+        return *bx > *ax && *by > *ay;
+    }
     lb_field_map_to_minimap((int)vx0, (int)vy0, ax, ay);
     lb_field_map_to_minimap((int)vx1, (int)vy1, bx, by);
     return true;
@@ -8130,13 +8142,46 @@ static bool pc_hud_draw(const uint32_t* top, SDL_Renderer* ren) {
             uint32_t* clean = g_v2_clean;
             bool& have_clean = g_v2_have_clean;
             static uint32_t buf[96 * 96];
+            // docs/508: the history is the LAST battle's otherwise: a new round
+            // then restored its marks (red lines in undiscovered ground) where
+            // the new camera box first stood. Dropped when the game has not drawn
+            // its minimap for 2 s (menus, loading, a pause): it is rebuilt.
+            {
+                static uint32_t last_ms = 0u;
+                const uint32_t now_ms = SDL_GetTicks();
+                if (last_ms == 0u || now_ms - last_ms > 2000u) {
+                    std::memset(g_v2_clean, 0, sizeof g_v2_clean);
+                    have_clean = false;
+                }
+                last_ms = now_ms;
+            }
+            // docs/508: a white pixel with no clean history (the start of a
+            // round) takes the minimap's commonest colour, the undiscovered
+            // dark. Copying its left neighbour smeared whatever stood there (a
+            // red base) along the box's rows.
+            uint32_t fill = 0u;
+            {
+                uint32_t cand[8] = {};
+                int votes[8] = {};
+                for (int yy = 0; yy < 96; yy += 3)
+                    for (int xx = 0; xx < 96; xx += 3) {
+                        const uint32_t c = top[(40 + yy) * 256 + 136 + xx];
+                        if ((c & 0xFFFFFFu) == 0xFBFBFBu) continue;
+                        int k = 0;
+                        while (k < 8 && votes[k] && cand[k] != c) ++k;
+                        if (k < 8) { cand[k] = c; ++votes[k]; }
+                    }
+                int best = 0;
+                for (int k = 1; k < 8; ++k) if (votes[k] > votes[best]) best = k;
+                fill = votes[best] ? cand[best] : 0xFF000000u;
+            }
             for (int yy = 0; yy < 96; ++yy)
                 for (int xx = 0; xx < 96; ++xx) {
                     uint32_t c = top[(40 + yy) * 256 + 136 + xx];
                     if ((c & 0xFFFFFFu) == 0xFBFBFBu) {
                         const uint32_t was = clean[yy * 96 + xx];
-                        if (have_clean && (was & 0xFFFFFFu) != 0xFBFBFBu) c = was;
-                        else if (xx > 0) c = buf[yy * 96 + xx - 1];
+                        if (have_clean && was && (was & 0xFFFFFFu) != 0xFBFBFBu) c = was;
+                        else c = fill;
                     } else {
                         clean[yy * 96 + xx] = c;
                     }
@@ -8343,6 +8388,27 @@ static bool pc_hud_draw(const uint32_t* top, SDL_Renderer* ren) {
                         const int filled = hp <= 0 ? 0 : (int)std::ceil(frac * 8.0f);
                         for (int sgi = 0; sgi < 8; ++sgi)
                             v2_fill(dl, bx + 2 + (float)(sgi * 6), by + 2, 4, 4, sgi < filled ? fill : empty);
+                    }
+                    // docs/508: a click takes this unit out of the selection, as a
+                    // click on its head in the Top Screen panel does (request
+                    // 50 + k: the game's own handler for group button 713 + k).
+                    if (g_set.cancel_queue_click) {
+                        bool live = false;
+                        for (int b = 0; b < nb && !live; ++b) live = btn[b * 5] == 713 + k;
+                        if (live) {
+                            ImGui::SetCursorScreenPos(ImVec2(cx, cy));
+                            ImGui::PushID(713 + k);
+                            ImGui::InvisibleButton("##v2grp", ImVec2(52.0f, 64.0f),
+                                                   ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+                            if (ImGui::IsItemHovered()) {
+                                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                                ImGui::SetTooltip("Click to take this unit\nout of the selection");
+                                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
+                                    ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+                                    lb_quick_request(50 + k);
+                            }
+                            ImGui::PopID();
+                        }
                     }
                 }
                 if (ngroup > shown) {   // his "+N" on the last portrait

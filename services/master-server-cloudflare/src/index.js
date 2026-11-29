@@ -483,6 +483,10 @@ export class Directory extends DurableObject {
     if (this.sweep(now)) await this.save();
 
     if (path.startsWith('/admin/')) return this.admin(request, path);
+    if (path === '/internal/news') {   // SG-0151: the bot's /lbannounce, from the levels admin (never from outside)
+      const b = await request.json().catch(() => ({}));
+      return this.newsInternal(b, now);
+    }
     if (path === '/internal/kick') {   // docs/501: from Accounts, on a ban
       const b = await request.json().catch(() => ({}));
       let n = 0;
@@ -609,6 +613,43 @@ export class Directory extends DurableObject {
     news.unshift({ id, time: Math.floor(now / 1000), title, text, by: String(me.name || me.un || '') });
     await this.ctx.storage.put('news', news.slice(0, NEWS_MAX));
     return json(200, { ok: true, id });
+  }
+  // The bot's /lbannounce (levels.js checked the moderator and the channel):
+  // {op: 'post' | 'edit' | 'remove' | 'get', id, title, text, by}.
+  async newsInternal(b, now) {
+    const op = String(b.op || '');
+    const news = await this.newsList();
+    const id = toInt(b.id, 0);
+    const clip = () => ({ title: String(b.title || '').trim().slice(0, NEWS_TITLE_MAX),
+                          text: String(b.text || '').trim().slice(0, NEWS_TEXT_MAX) });
+    if (op === 'get') {
+      const n = news.find((x) => x.id === id);
+      return n ? json(200, { ok: true, news: n }) : json(404, { ok: false, error: 'no such announcement' });
+    }
+    if (op === 'remove') {
+      const kept = news.filter((x) => x.id !== id);
+      if (kept.length === news.length) return json(404, { ok: false, error: 'no such announcement' });
+      await this.ctx.storage.put('news', kept);
+      return json(200, { ok: true });
+    }
+    if (op !== 'post' && op !== 'edit') return json(400, { ok: false, error: 'bad op' });
+    const { title, text } = clip();
+    if (!title || !text) return json(400, { ok: false, error: 'An announcement needs a title and a text.' });
+    if (hasSlur(title) || hasSlur(text)) return json(403, { ok: false, error: NAME_REFUSED });
+    if (op === 'edit') {
+      const n = news.find((x) => x.id === id);
+      if (!n) return json(404, { ok: false, error: 'no such announcement' });
+      n.title = title;
+      n.text = text;
+      n.edited = Math.floor(now / 1000);
+      await this.ctx.storage.put('news', news);
+      return json(200, { ok: true, news: n });
+    }
+    const nid = (news.reduce((m, x) => Math.max(m, x.id || 0), 0) || 0) + 1;
+    const n = { id: nid, time: Math.floor(now / 1000), title, text, by: String(b.by || '').slice(0, 40) };
+    news.unshift(n);
+    await this.ctx.storage.put('news', news.slice(0, NEWS_MAX));
+    return json(200, { ok: true, news: n });
   }
   async newsRemove(body, me) {
     if (!this.newsMod(me)) return json(403, { ok: false, error: 'Only a moderator can remove announcements.' });

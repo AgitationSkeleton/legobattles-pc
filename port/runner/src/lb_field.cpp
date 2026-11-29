@@ -1238,6 +1238,27 @@ extern "C" void lb_field_map_to_minimap(int map_x, int map_y,
     if (mm_y) *mm_y = kMmAy * (float)(map_y + kCameraToMapY) + kMmBy;
 }
 
+// docs/508: THE CARTRIDGE'S OWN MAPPING (docs/370), for any map size. A
+// metatile (24x16 px, camera coordinates) j lands at 95*j/(N-1) px from the
+// minimap's corner (136,40), N the map's width in metatiles, for both axes.
+// The linear fit above was measured on 64-wide maps; on a custom map of another
+// size it drew the box at the wrong scale, off the minimap. Also gives the
+// map's own extent on the minimap (*ex, *ey: its far corner). 0 when the map's
+// size is not known (then the fit).
+extern "C" int lb_widemap_map_size(int* w, int* h);   /* src/lb_widemap.cpp */
+extern "C" int lb_field_map_to_minimap_exact(float map_x, float map_y, float* mm_x, float* mm_y,
+                                             float* ex, float* ey) {
+    int w = 0, h = 0;
+    if (!lb_widemap_map_size(&w, &h) || w < 2 || h < 2) return 0;
+    const float k = 95.0f / (float)(w - 1);
+    if (mm_x) *mm_x = 136.0f + k * (map_x + (float)kCameraToMapX) / 24.0f;
+    if (mm_y) *mm_y = 40.0f + k * (map_y + (float)kCameraToMapY) / 16.0f;
+    if (ex) *ex = 136.0f + k * (float)(w - 1) + 1.0f;
+    const float ext_y = k * (float)(h - 1);
+    if (ey) *ey = 40.0f + (ext_y < 95.0f ? ext_y : 95.0f) + 1.0f;
+    return 1;
+}
+
 static const int kEntityToMapX = 29;
 static const int kEntityToMapY = 1;
 
