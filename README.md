@@ -115,7 +115,7 @@ need a Discord sign-in. Two ways to play online need no account:
 | [`config/`](config/) | function and symbol tables |
 
 ## Building
-
+Windows:
 A build needs things this repository cannot ship:
 
 - your **European ROM** (`C5SP`, SHA-1 `da60469bd143eb8f47ecf0d7951181b4783c91b4`), which
@@ -146,6 +146,21 @@ from the player's own USA code: it unpacks each module, applies bsdiff-style
 address adjustments, and repacks it with the cartridge's own compression parse.
 So the file carries the differences, not the European program. It is still
 made from the dumps, so it is never committed and only goes into releases.
+
+Linux:
+Required:
+   - your **European ROM** (`C5SP`, SHA-1 `da60469bd143eb8f47ecf0d7951181b4783c91b4`), which
+  every generated file is lifted from;
+   -system packages: build-essential cmake python3 git curl unzip libsdl2-dev zlib1g-dev
+
+Build script can be found in port/build-linux.sh. By default it expects the rom
+file to be in the root of the repo. If it is not use the command 
+"LB_ROM="/path/to/whatever it is called.nds" ./port/build-linux.sh".
+
+Once built it will create a folder called "build" which will contain a script called
+play.sh. place the rom in the rom folder and then use play.sh to start the game.
+
+note: tested on linux mint 22.3/Ubuntu 22:04. Unknown if script works on other systems
 
 ## Releases
 
