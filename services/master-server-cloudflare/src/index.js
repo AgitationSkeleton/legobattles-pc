@@ -521,8 +521,17 @@ export class Directory extends DurableObject {
             return json(401, { ok: false, error: 'unauthorized' });
         } else if (l.state === 'playing') {
           return json(404, { ok: false, error: 'that match has started' });
-        } else if (sub && l.host_sub && !l.members.some((m) => m.sub === sub)) {
-          return json(403, { ok: false, error: 'join the lobby first' });
+        } else if (this.bans.has(url.searchParams.get('peer') || '')) {
+          return json(403, { ok: false, error: 'banned' });
+        } else if (sub && l.host_sub && !l.members.some((m) => m.sub === sub) &&
+                   l.members.length >= l.max_players - 1) {
+          // A joiner tells the server it is in a lobby only once the game
+          // is IN it (/join) -- and a joiner who needs the relay cannot get
+          // in without it. Requiring membership here refused every signed-in
+          // joiner who could not connect directly (HTTP 403). The gate has
+          // already checked the sign-in; a non-member is let in while the
+          // lobby has a free place.
+          return json(403, { ok: false, error: 'lobby full' });
         }
         return json(200, { ok: true });
       }

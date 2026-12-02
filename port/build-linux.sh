@@ -33,7 +33,7 @@
 #   LB_ROM            path to the European .nds (default: the one in repo root)
 #   (with neither NDSRECOMP nor LB_RUNNER_TREE set, the script downloads the
 #    project's own release runner-source zip and FreeBIOS, so the ROM is the
-#    only game data you need; LB_VERSION picks the release, default v0.4.29)
+#    only game data you need; LB_VERSION picks the release, default v0.4.30)
 #   NDSRECOMP         upstream/port ndsrecomp tree
 #   IMGUI             Dear ImGui `docking` checkout
 #   LB_GENERATED_DIR  BIOS/firmware bank directory
@@ -144,7 +144,7 @@ fi
 # available FreeBIOS images under their real-bank names so the linker is
 # satisfied. Everything is cached under .linux-build-deps/ (gitignored).
 bootstrap() {
-    local ver="${LB_VERSION:-v0.4.29}" num zip dest ref
+    local ver="${LB_VERSION:-v0.4.30}" num zip dest ref
     num="${ver#v}"
     zip="$CACHE/LegoBattles-PC-$num-runner-source.zip"
     mkdir -p "$CACHE"
@@ -181,6 +181,10 @@ bootstrap() {
     log "fetching FreeBIOS and lifting the immutable banks"
     if [ ! -f "$CACHE/freebios/drastic_bios_arm9.bin" ]; then
         git clone --depth 1 https://github.com/mstan/freebios.git "$CACHE/freebios"
+        # Pinned like ImGui and ndsrecomp: the images this was tested with.
+        fref="${LB_FREEBIOS_REF:-6d6cfb4953924e4abdaa130aedf71826a055508e}"
+        git -C "$CACHE/freebios" fetch -q --depth 1 origin "$fref"
+        git -C "$CACHE/freebios" checkout -q FETCH_HEAD
     fi
     ref="${LB_NDSRECOMP_REF:-41594f8bf52b6c39e8911098530a2e15c6e28099}"
     mkdir -p "$CACHE/bios-configs" "$CACHE/generated"
@@ -375,10 +379,10 @@ src = sys.argv[3]
 text = open(path, encoding="utf-8", newline="").read()
 changed = 0
 
-# 0. The release's hooked CMakeLists carries the BUILD MACHINE's absolute
-#    Windows ImGui path (e.g. D:/Claude_RTSGames/tools/imgui). Re-root every
-#    such path at this machine's IMGUI checkout. Without this CMake fails at
-#    generate time on a missing imgui_tables.cpp.
+# 0. Release zips up to v0.4.29 carry the build machine's absolute Windows
+#    ImGui path in the hooked CMakeLists (v0.4.30 on use LB_IMGUI_DIR, passed
+#    below). Re-root every such path at this machine's IMGUI checkout.
+#    Without this CMake fails at generate time on a missing imgui_tables.cpp.
 imgui_esc = imgui.replace(" ", "\\ ")
 # Match the DIRECTORY prefix only, so a suffix such as
 # /backends/imgui_impl_sdlrenderer2.cpp survives the rewrite.
@@ -510,6 +514,7 @@ cmake -S "$TREE/runner" -B "$BUILD" \
       -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_C_FLAGS="$TRACE_DEF" \
       -DNDS_BOOTSTRAP_FIRMWARE=ON \
+      -DLB_IMGUI_DIR="$IMGUI" \
       -DNDS_GENERATED_DIR="$LB_GENERATED_DIR" \
       -DNDS_TITLE_BANK_DIR="$PORT/generated" \
       -DNDS_TITLE_ROM_SHA1="$ROM_SHA1" \

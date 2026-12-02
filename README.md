@@ -115,7 +115,7 @@ need a Discord sign-in. Two ways to play online need no account:
 | [`config/`](config/) | function and symbol tables |
 
 ## Building
-Windows:
+
 A build needs things this repository cannot ship:
 
 - your **European ROM** (`C5SP`, SHA-1 `da60469bd143eb8f47ecf0d7951181b4783c91b4`), which
@@ -147,20 +147,26 @@ address adjustments, and repacks it with the cartridge's own compression parse.
 So the file carries the differences, not the European program. It is still
 made from the dumps, so it is never committed and only goes into releases.
 
-Linux:
-Required:
-   - your **European ROM** (`C5SP`, SHA-1 `da60469bd143eb8f47ecf0d7951181b4783c91b4`), which
-  every generated file is lifted from;
-   -system packages: build-essential cmake python3 git curl unzip libsdl2-dev zlib1g-dev
+### Building on Linux
 
-Build script can be found in port/build-linux.sh. By default it expects the rom
-file to be in the root of the repo. If it is not use the command 
-"LB_ROM="/path/to/whatever it is called.nds" ./port/build-linux.sh".
+`port/build-linux.sh`, contributed by **GemmaTarnished**, builds a native Linux
+version. It was tested on Ubuntu 22.04 and Linux Mint 22.3. Other distributions
+are untested. It needs:
 
-Once built it will create a folder called "build" which will contain a script called
-play.sh. place the rom in the rom folder and then use play.sh to start the game.
+- your **European ROM**, as above;
+- the system packages `build-essential cmake python3 git curl unzip libsdl2-dev zlib1g-dev`
+  (`clang` is optional and compiles the large generated files faster).
 
-note: tested on linux mint 22.3/Ubuntu 22:04. Unknown if script works on other systems
+```
+./port/build-linux.sh                                        # the ROM in the repository's root
+LB_ROM="/path/to/LEGO Battles (Europe).nds" ./port/build-linux.sh
+```
+
+With no ndsrecomp tree named, the script downloads this project's release
+runner source, Dear ImGui and FreeBIOS, each at a pinned version, so the ROM is
+the only game file you need. The result is a `build/` folder: put your ROM in
+`build/rom/` and start the game with `build/play.sh`. `./port/build-linux.sh
+--help` lists the options.
 
 ## Releases
 

@@ -29,6 +29,27 @@ sys.path.insert(0, HERE)
 import lb_deploy  # noqa: E402
 
 
+def portable_cmakelists(path):
+    """The runner's hooked CMakeLists.txt with the build machine's absolute
+    Dear ImGui directory replaced by LB_IMGUI_DIR, a cache path that defaults
+    to an imgui/ folder beside the source. The hooks write the checkout's
+    absolute path, which is no use anywhere else and is not published."""
+    import re
+    with open(path, encoding="utf-8", newline="") as fh:
+        text = fh.read()
+    text = re.sub(r'[A-Za-z]:/[^\s"]*?/imgui(?=[/\s"]|$)', "${LB_IMGUI_DIR}", text)
+    line = ('# Dear ImGui (docking branch, see THIRD_PARTY_NOTICES.md): '
+            '-DLB_IMGUI_DIR=<checkout>\n'
+            'set(LB_IMGUI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../imgui" CACHE PATH '
+            '"Dear ImGui checkout (docking branch)")\n')
+    m = re.search(r"^project\([^\n]*\)\n", text, re.M)
+    if m:
+        text = text[:m.end()] + line + text[m.end():]
+    else:
+        text = line + text
+    return text.encode("utf-8")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", default="playtest-" + datetime.date.today().isoformat())
@@ -99,8 +120,11 @@ def main():
                 dirs[:] = [d for d in dirs if d != "build"]
                 for f in files:
                     p = os.path.join(base, f)
-                    z.write(p, os.path.join(name + "-runner-source",
-                                            os.path.relpath(p, tree)))
+                    arc = os.path.join(name + "-runner-source", os.path.relpath(p, tree))
+                    if os.path.relpath(p, tree).replace("\\", "/") == "runner/CMakeLists.txt":
+                        z.writestr(arc, portable_cmakelists(p))
+                    else:
+                        z.write(p, arc)
             for f in ("THIRD_PARTY_NOTICES.md",):
                 z.write(os.path.join(pub, f), os.path.join(name + "-runner-source", f))
             for f in os.listdir(os.path.join(pub, "LICENSES")):
