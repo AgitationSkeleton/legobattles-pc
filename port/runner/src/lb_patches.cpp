@@ -7403,6 +7403,45 @@ extern "C" int lb_any_unit_repairs_live(void) {
 extern "C" int lb_unique_heroes_live(void) {
     return (lb_rules2_live() & LB_RULE2_UNIQUE_HEROES) ? 1 : 0;
 }
+// SG-0169: UNITS BOARD ONLY THEIR OWN TRANSPORTS. GarrisonEntityCommand's
+// start (virtual_08, 0x0206BBDC: r0 the command, r1 the unit) looks the
+// transport up by its handle at +0x1C (FUN_0208727C: pool 0x02155028, +8 the
+// array, +0xC the count, the entity's +0xDD the handle's generation) and
+// ends the command (+0x18 = 3) only when it is gone, or is a category-5
+// transport the unit cannot reach. Nothing asks whose it is. With the
+// setting, a transport whose owner byte (+0xE4) is not the unit's ends the
+// command the same way; otherwise the cartridge's function runs.
+constexpr uint32_t kGarrisonStart = 0x0206BBDCu;   // arm
+extern "C" int lb_own_transports_live(void) {
+    return (lb_rules2_live() & LB_RULE2_OWN_TRANSPORTS) ? 1 : 0;
+}
+void own_transport_override(void) {
+    void (*original)(void) = lb_dispatch_original(0, kGarrisonStart);
+    const uint32_t cmd = g_cpu.R[0], unit = g_cpu.R[1];
+    if (lb_own_transports_live() && guest_ptr(cmd) && guest_ptr(unit)) {
+        const uint32_t idx = bus_read_u8(cmd + 0x1Cu), gen = bus_read_u8(cmd + 0x1Du);
+        const uint32_t pool = bus_read_u32(0x02155028u);
+        uint32_t t = 0u;
+        if (guest_ptr(pool) && idx < bus_read_u32(pool + 0xCu)) {
+            const uint32_t e = bus_read_u32(bus_read_u32(pool + 8u) + idx * 4u);
+            if (guest_ptr(e) && bus_read_u8(e + 0xDDu) == gen) t = e;
+        }
+        if (t && bus_read_u8(t + 0xE4u) != bus_read_u8(unit + 0xE4u)) {
+            bus_write_u32(cmd + 0x18u, 3u);
+            static int said = 0;
+            if (said < 4) {
+                ++said;
+                std::fprintf(stderr, "[lb_board] a unit of player %u was not let into player %u's transport\n",
+                             (unsigned)bus_read_u8(unit + 0xE4u), (unsigned)bus_read_u8(t + 0xE4u));
+                std::fflush(stderr);
+            }
+            lb_override_return();
+            return;
+        }
+    }
+    if (original) original();
+}
+
 extern "C" int lb_smart_move_live(void) {   // docs/497 (SG-0123)
     return (lb_rules2_live() & LB_RULE2_SMART_MOVE) ? 1 : 0;
 }
@@ -14751,6 +14790,10 @@ const NdsDispatchEntry kOverrideTable[] = {
     {kMoveFactory, 0u, smart_move_factory_override, nullptr},       /* 0x0206AE10 */
     {kMoveFactoryM1, 0u, smart_move_factory_m1_override, nullptr},  /* 0x0206AF60 */
     {kMoveFactoryM2, 0u, smart_move_factory_m2_override, nullptr},  /* 0x0206AF94 */
+    /* ARM. SG-0169: boarding a transport (GarrisonEntityCommand::virtual_08):
+       another player's transport ends the command (setting). Otherwise the
+       cartridge's function. */
+    {kGarrisonStart, 0u, own_transport_override, nullptr}, /* 0x0206BBDC */
     /* ARM. Adds the attack boost to a ranged hit in front of the cartridge's
        applier, only on the ranged path (lr 0x0206E44C) and only with the
        setting on; otherwise a pure tail call. Replaces the old override on
@@ -20543,8 +20586,9 @@ static void apply_cheats(void) {
         // SG-0002: spectating a computer-vs-computer battle shows the map
         // BR-0094: with "The Cheats Help: The AI only", Reveal Map (0) and
         // Show Enemies (15) are not applied: the computer plays without fog,
-        // so they could only ever help this player.
-        const bool ai_only_view = lb_net_guest_state() <= 0 && lb_setting_ai_cheats() == 2 && (i == 0 || i == 15);
+        // so they could only ever help this player. BR-0118: the same for Show
+        // Minikit (5), Show LEGO Studs (6) and Show Red Bricks (10).
+        const bool ai_only_view = lb_net_guest_state() <= 0 && lb_setting_ai_cheats() == 2 && (i == 0 || i == 5 || i == 6 || i == 10 || i == 15);
         const int8_t want = (int8_t)(((lb_setting_cheat(i) && !ai_only_view) ||
                                       (i == 0 && lb_ai_spectate_active())) ? 1 : 0);
         if (want) {
@@ -22848,6 +22892,61 @@ static void apply_ai_cheats(void) {
     std::fprintf(stderr, "[lb_cheat] the cheats help: %s (%d sites)\n",
                  want == 2 ? "the AI only" : want == 1 ? "me and the AI" : "me",
                  want == 2 ? nf : n);
+    std::fflush(stderr);
+}
+
+// BR-0117: INVINCIBLE HERO, THE AI ONLY. Three more readers of the cheat's
+// byte (flags +0x0D) act on any hero, with no owner test to turn round:
+//
+//   FUN_0205B384 (from FUN_0205B724)  r4 = the attack's target, by handle:
+//                                     a hero target returns 1 (no attack);
+//   FUN_0205B8A8 (from FUN_0205B724)  r6 = the entity (its r0);
+//   FUN_020587AC                      r8 = each entity its loop finds.
+//
+// Each is `bl FUN_020092A8; ldrb r0,[r0,#0xd]; cmp r0,#0; beq skip`. While
+// the AI only gets the cheats AND Invincible Hero is ticked, those four
+// words become `ldrb r0,[rN,#0xe4]; cmp r0,#<local owner>; beq skip; nop`:
+// the local player's heroes take the stock path, every other hero the
+// cheat's. The flag itself is held on in that case, so testing it again is
+// not needed. Stock otherwise (the cartridge applies these three to every
+// hero, which "Me" and "Me and the AI" keep).
+struct HeroSite { uint32_t at; uint32_t stock[4]; uint32_t ldrb_reg; uint32_t beq; };
+const HeroSite kHeroSites[3] = {
+    {0x0205B3B4u, {0xEBFEB7BBu, 0xE5D0000Du, 0xE3500000u, 0x0A000012u}, 4u, 0x0A000013u},
+    {0x0205B8D0u, {0xEBFEB674u, 0xE5D0000Du, 0xE3500000u, 0x0A000040u}, 6u, 0x0A000041u},
+    {0x02058CD0u, {0xEBFEC174u, 0xE5D0000Du, 0xE3500000u, 0x0A00009Fu}, 8u, 0x0A0000A0u},
+};
+static void apply_ai_only_hero(void) {
+    static int applied = -1;          // the local owner written, -1 stock
+    static unsigned gen = 0;
+    if (gen != g_boot_gen) { gen = g_boot_gen; applied = -1; }
+    const int played = lb_demo_play_ai_cheats();
+    const int mode = played >= 0 ? played : lb_ai_cheats_live();
+    const int local = (int)(bus_read_u32(0x02156A24u + 100u) & 0xFFu);
+    const int want = (mode == 2 && lb_setting_cheat(13)) ? local : -1;
+    if (want == applied) return;
+    for (const HeroSite& s : kHeroSites) {   // all or nothing: this build's words
+        for (int k = 0; k < 4; ++k) {
+            const uint32_t got = bus_read_u32(s.at + 4u * (uint32_t)k);
+            const uint32_t ours = k == 0 ? (0xE5D000E4u | (s.ldrb_reg << 16))
+                                : k == 1 ? (0xE3500000u | (uint32_t)(applied & 0xFF))
+                                : k == 2 ? s.beq : 0xE1A00000u;
+            if (got != s.stock[k] && !(applied >= 0 && got == ours)) return;
+        }
+    }
+    for (const HeroSite& s : kHeroSites) {
+        if (want < 0) {
+            for (int k = 0; k < 4; ++k) bus_write_u32(s.at + 4u * (uint32_t)k, s.stock[k]);
+        } else {
+            bus_write_u32(s.at, 0xE5D000E4u | (s.ldrb_reg << 16));   // ldrb r0,[rN,#0xe4]
+            bus_write_u32(s.at + 4u, 0xE3500000u | (uint32_t)want);    // cmp r0,#local
+            bus_write_u32(s.at + 8u, s.beq);                           // beq skip
+            bus_write_u32(s.at + 12u, 0xE1A00000u);                    // nop
+        }
+    }
+    applied = want;
+    std::fprintf(stderr, "[lb_cheat] invincible hero, the AI only: %s\n",
+                 want < 0 ? "stock" : "the local player's heroes excluded at 3 more sites");
     std::fflush(stderr);
 }
 
@@ -27656,6 +27755,7 @@ extern "C" void lb_patches_on_vblank(void) {
     apply_emp_transports();           // docs/406
     lb_ar_apply_frame();   // SG-0035: Action Replay codes (recordings do not carry them)
     apply_ai_cheats();
+    apply_ai_only_hero();   // BR-0117
     apply_ai_hero_rebuild();
     apply_ai_shipyards();   /* SG-0078 */
     apply_ai_keep_bridges();          // SG-0089, docs/472

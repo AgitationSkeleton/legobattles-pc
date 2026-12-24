@@ -1156,7 +1156,7 @@ extern "C" void lb_demo_tick(void) {
             else if (e.a == 28) g_demo_startpos = (e.b >= 0 && e.b <= 8) ? e.b : 0;   // SG-0081
             else if (e.a == 29) g_demo_fcpu = (e.b == 1 || e.b == 2 || (e.b >= 64 && e.b < 256)) ? e.b : 0;   // docs/484: 1 the governor
             else if (e.a == 26) g_demo_aix = e.b & 63;           // docs/472; bit 3 docs/478, bit 5 docs/512
-            else if (e.a == 30) g_demo_rules2 = e.b & (LB_RULE2_ANY_REPAIR | LB_RULE2_UNIQUE_HEROES | LB_RULE2_SMART_MOVE | LB_RULE2_THUNDER_FIX | LB_RULE2_FAST_PATH);   // docs/488, docs/497
+            else if (e.a == 30) g_demo_rules2 = e.b & (LB_RULE2_ANY_REPAIR | LB_RULE2_UNIQUE_HEROES | LB_RULE2_SMART_MOVE | LB_RULE2_THUNDER_FIX | LB_RULE2_FAST_PATH | LB_RULE2_OWN_TRANSPORTS);   // docs/488, docs/497, SG-0169
             else if (e.a == 31) g_demo_aitap = e.b ? 1 : 0;      // docs/488 (SG-0113)
             else if (e.a == 33) g_demo_amove = e.b ? 1 : 0;      // SG-0154 (docs/509)
             else if (e.a == 34) g_demo_hsheet = e.b ? 1 : 0;     // SG-0141 (docs/510)

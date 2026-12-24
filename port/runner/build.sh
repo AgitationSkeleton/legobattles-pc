@@ -208,6 +208,16 @@ cmake --build "$BUILD" --target nds_runner -j "$JOBS" > "$BUILD/build.log" 2>&1 
     echo "(if nothing above looks like a compile error, the compiler was"
     echo " probably killed for memory -- retry with LB_JOBS=2)"
     grep -iE "error" "$BUILD/build.log" | head -20; exit 1; }
+# An MSYS runtime that cannot start ("*** fatal error - add_item ...") makes
+# make die before it reads the Makefile while cmake still exits 0: the old
+# exe stayed and "ok" was printed. Catch it by the message and by the log
+# having no "Built target" line.
+if grep -q "\*\*\* fatal error" "$BUILD/build.log" || ! grep -q "Built target nds_runner" "$BUILD/build.log"; then
+    echo "build FAILED - make did not run:"
+    tail -5 "$BUILD/build.log"
+    echo "(an MSYS runtime that cannot start: try C:/msys64/usr/bin/make.exe on $BUILD)"
+    exit 1
+fi
 
 echo "  ok"
 ls -la "$BUILD/nds_runner.exe"

@@ -87,6 +87,7 @@ def launch(out, index, port, extra_env, base_port=None):
     # On the test display, as lb_exp.py (docs/396).
     env.setdefault("LB_DISPLAY_W", "1920")
     env.setdefault("LB_DISPLAY_H", "1080")
+    env.setdefault("LB_MUTE", "1")   # test runs are silent
     env["PATH"] =(os.path.join(ROOT, "build") + os.pathsep +
                    "C:\\devkitPro\\msys2\\usr\\bin" + os.pathsep +
                    env.get("PATH", ""))

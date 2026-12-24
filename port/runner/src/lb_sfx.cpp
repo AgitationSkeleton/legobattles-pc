@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>   // std::getenv (LB_MUTE)
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -343,6 +344,7 @@ bool open_device() {
     if (g_dev) return true;
     if (g_dev_tried) return false;
     g_dev_tried = true;
+    if (std::getenv("LB_MUTE")) return false;   // test runs: no notification sounds
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
         warn_once("no audio subsystem");
         return false;

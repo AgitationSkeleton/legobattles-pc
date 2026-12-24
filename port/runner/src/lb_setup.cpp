@@ -226,8 +226,18 @@ bool blz_repack(const uint8_t* raw, size_t raw_len, const Module& m, uint8_t* ou
 // for the format.
 bool apply_delta(std::vector<uint8_t>* img, const fs::path& delta, std::string* err) {
     std::vector<uint8_t> d;
+    // BR-0115: say which, and where it was looked for. A missing file is
+    // almost always a game started from inside its zip (Windows then
+    // extracts only the .exe) or a partial extract.
+    std::error_code ec;
+    if (!fs::exists(delta, ec)) {
+        *err = "the conversion file data\\usa_to_eur.lbdelta is missing from the game's folder. "
+               "Extract the whole zip to a folder and start LegoBattles.exe from there";
+        return false;
+    }
     if (!read_all(delta, &d) || d.size() < 64 || std::memcmp(d.data(), "LBDELTA2", 8) != 0) {
-        *err = "the conversion file data\\usa_to_eur.lbdelta is missing or damaged";
+        *err = "the conversion file data\\usa_to_eur.lbdelta is damaged; download the game again "
+               "and extract the whole zip";
         return false;
     }
     if (hex20(d.data() + 8) != kUsSha1 || rd32(d.data() + 48) != img->size()) {

@@ -917,6 +917,9 @@ int          lb_ai_tap_spells_live(void);
 #define LB_RULE2_SMART_MOVE     0x04   /* SG-0123 (docs/497): group moves spread over slots */
 #define LB_RULE2_THUNDER_FIX    0x08   /* SG-0127: a Thunder Hammer explodes on the unit it hits */
 #define LB_RULE2_FAST_PATH      0x10   /* SG-0131: the A* planner's per-tick budget 6 -> 1024 */
+#define LB_RULE2_OWN_TRANSPORTS 0x20   /* SG-0169: a unit boards only its own army's transport */
+int          lb_setting_own_transports(void);
+int          lb_own_transports_live(void);
 int          lb_setting_fast_path(void);
 int          lb_fast_path_live(void);
 int          lb_setting_any_unit_repairs(void);   /* this machine's choice */

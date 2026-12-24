@@ -93,6 +93,7 @@ extern "C" const char* lb_mods_dir(void);   /* lb_mods.cpp */
 #include <set>      /* docs/443: the scores page's banned units */
 #include <mutex>    /* docs/413: the notice, set from the emulation thread */
 #include <thread>   /* docs/430: the update check's own thread */
+#include <zlib.h>   /* BR-0116: the save record's CRC32 */
 void lb_mapbrowser_draw(SDL_Renderer* renderer);   /* docs/431: lb_mapfetch.cpp */
 void lb_leveledit_draw(SDL_Renderer* renderer);    /* the level editor: lb_leveledit.cpp */
 void lb_unitlab_draw(SDL_Renderer* renderer);      /* Balance > Custom units: lb_unitlab.cpp */
@@ -388,6 +389,10 @@ struct Settings {
     // SG-0127: a Thunder Hammer thrown at a unit explodes on it (stock: it
     // fizzles; apply_thunder_fix). Online, the host's ('R').
     bool thunder_fix = false;
+    // SG-0169: a unit can board only its own army's transport (the
+    // cartridge's boarding never asks whose it is; own_transport_override).
+    // Online, the host's ('R').
+    bool own_transports = false;
     // SG-0131: the A* planner's per-tick budget raised (apply_fast_path).
     // Online, the host's ('R').
     bool fast_path = false;
@@ -987,6 +992,8 @@ static std::string settings_text() {
                   g_set.smart_move ? "true" : "false"); o += buf;   // docs/497
     std::snprintf(buf, sizeof buf, "  \"thunder_fix\": %s,\n",
                   g_set.thunder_fix ? "true" : "false"); o += buf;   // SG-0127
+    std::snprintf(buf, sizeof buf, "  \"own_transports\": %s,\n",
+                  g_set.own_transports ? "true" : "false"); o += buf;   // SG-0169
     std::snprintf(buf, sizeof buf, "  \"fast_path\": %s,\n",
                   g_set.fast_path ? "true" : "false"); o += buf;     // SG-0131
     std::snprintf(buf, sizeof buf, "  \"phantom_guard\": %s,\n",
@@ -1404,6 +1411,7 @@ extern "C" void lb_settings_load(void) {
     json_get_bool(s, "unique_heroes", &g_set.unique_heroes);         // docs/488
     json_get_bool(s, "smart_move", &g_set.smart_move);               // docs/497
     json_get_bool(s, "thunder_fix", &g_set.thunder_fix);             // SG-0127
+    json_get_bool(s, "own_transports", &g_set.own_transports);       // SG-0169
     json_get_bool(s, "fast_path", &g_set.fast_path);                 // SG-0131
     json_get_bool(s, "phantom_guard", &g_set.phantom_guard);     // docs/469
     json_get_bool(s, "ai_hero_rebuild", &g_set.ai_hero_rebuild);
@@ -2843,6 +2851,17 @@ void tab_balance_spells() {
                             lb_thunder_fix_live() ? "On" : "Off");
     ImGui::Spacing();
 
+    // SG-0169: boarding never asks whose transport it is.
+    ImGui::Checkbox("Units Board Only Their Own Transports", &g_set.own_transports);
+    help("In the game, units can be sent into an enemy's transport and they\n"
+         "get in. On: a unit ordered into another player's transport does not\n"
+         "board it. Online, the host's setting applies.");
+    badge(WIRED);
+    if (lb_rules_host_flags2() >= 0)
+        ImGui::TextDisabled("In this lobby, the host's: %s",
+                            lb_own_transports_live() ? "On" : "Off");
+    ImGui::Spacing();
+
     // SG-0131: the A* planner's per-tick budget (apply_fast_path).
     ImGui::Checkbox("Faster Pathfinding", &g_set.fast_path);
     help("Units stop at a mountain, trees or water for seconds before going\n"
@@ -4045,7 +4064,8 @@ void tab_cheats() {
     }
     help("Who gets the gameplay cheats ticked above. \"The AI only\" makes\n"
          "the game harder. Super Magic and Long Range Magic always help\n"
-         "everyone. With \"The AI only\", Reveal Map and Show Enemies are\n"
+         "everyone. With \"The AI only\", Reveal Map, Show Enemies and the\n"
+         "Show Minikit, LEGO Studs and Red Bricks cheats are\n"
          "not applied (the computer plays without fog). Not online.");
     badge(WIRED);
 
@@ -4536,6 +4556,7 @@ void tab_multiplayer() {
              "and in the lobbies you host -- the rule options, hotwire and\n"
              "transport options, the ranged boost, the red-brick cheats, the unit\n"
              "caps, the balance pack, Same Builders and your own Balance values.\n"
+             "A Gold Brick is worth 400 bricks, the tournaments' rule (the game's is 1000).\n"
              "Your own choices are kept and come back when you turn it off.\n"
              "Not changed: performance (Native Game Logic, Faster CPU), looks,\n"
              "and the map and unit bans. A change waits until you leave a battle\n"
@@ -4544,7 +4565,7 @@ void tab_multiplayer() {
         if (lb_setting_tourney_rules() && !g_set.tourney_rules)
             ImGui::TextDisabled("Forced on by LB_TOURNEY_RULES.");
         else if (g_set.tourney_rules)
-            ImGui::TextDisabled("Tournament Rules are on: gameplay options play at their defaults.");
+            ImGui::TextDisabled("Tournament Rules are on: gameplay options play at their defaults; Gold Bricks pay 400.");
     }
     news_draw();   // SG-0151
 
@@ -4943,6 +4964,53 @@ bool g_save_msg_bad = false;
 const uint32_t kSaveSize = 512;
 const uint32_t kTagLen = 16;
 
+// BR-0116: A SAVE FOR A DS. The army record is part of each profile's bit
+// stream (docs/23): the stream starts at record byte 0x0F, MSB first, and
+// after 67 bits of profile fields come nine u16 picks -- siege 1-3 and the
+// transport (record +0x00..+0x06), then hero, builder, close combat, ranged
+// and mounted (+0x08..+0x10). A pick of 551 or more is a custom unit
+// (lb_cunits.cpp), which a DS does not have: its army screen crashes on it.
+// Each such pick becomes King's own for that slot (FUN_020B83D4's default,
+// lb_teams.cpp kKingDefault). The record's first four bytes are then its
+// checksum again: FUN_0204BD3C's CRC32 of bytes 4..241 followed by the page
+// word at +0x1C, which is 0 here (checked against real saves: both records,
+// little-endian). Returns how many picks changed.
+int save_army_to_stock(std::vector<uint8_t>* s) {
+    static const uint16_t kKing[9] = {6, 7, 8, 9, 0, 2, 3, 4, 5};   // stream order
+    constexpr size_t kRec = 242, kBase = 0x10;
+    int changed = 0;
+    for (int slot = 0; slot < 2; ++slot) {
+        const size_t r = kBase + (size_t)slot * kRec;
+        if (r + kRec > s->size()) break;
+        uint8_t* rec = s->data() + r;
+        auto get = [&](size_t bit, int n) {
+            uint32_t v = 0;
+            for (int i = 0; i < n; ++i, ++bit) v = (v << 1) | ((rec[bit >> 3] >> (7 - (bit & 7))) & 1u);
+            return v;
+        };
+        auto put = [&](size_t bit, int n, uint32_t v) {
+            for (int i = n - 1; i >= 0; --i, ++bit) {
+                const uint8_t m = (uint8_t)(0x80u >> (bit & 7));
+                if ((v >> i) & 1u) rec[bit >> 3] |= m; else rec[bit >> 3] &= (uint8_t)~m;
+            }
+        };
+        const size_t picks = 0x0Fu * 8u + 67u;
+        int here = 0;
+        for (int i = 0; i < 9; ++i) {
+            const uint32_t p = get(picks + 16u * (size_t)i, 16);
+            if (p >= 551u && p != 0xFFFFu) { put(picks + 16u * (size_t)i, 16, kKing[i]); ++here; }
+        }
+        if (!here) continue;
+        static const uint8_t zero[4] = {0, 0, 0, 0};
+        uLong c = crc32(0L, Z_NULL, 0);
+        c = crc32(c, rec + 4, (uInt)(kRec - 4));
+        c = crc32(c, zero, 4);
+        for (int k = 0; k < 4; ++k) rec[k] = (uint8_t)(c >> (8 * k));
+        changed += here;
+    }
+    return changed;
+}
+
 // The live save image, or null before the cartridge is up.
 const uint8_t* live_save(uint32_t* size) {
     const uint8_t* data = nullptr;
@@ -5060,11 +5128,19 @@ void tab_saves() {
             g_save_msg = "Give a path first.";
             g_save_msg_bad = true;
         } else if (FILE* f = std::fopen(g_save_path, "wb")) {
-            const size_t wrote = std::fwrite(live, 1, live_size, f);
+            // BR-0116: custom units in the saved army become King's own pick
+            // for that slot, so the file loads on a DS.
+            std::vector<uint8_t> out(live, live + live_size);
+            const int swapped = save_army_to_stock(&out);
+            const size_t wrote = std::fwrite(out.data(), 1, out.size(), f);
             std::fclose(f);
             if (wrote == live_size) {
                 g_save_msg = "Exported " + std::to_string(live_size) +
-                             " bytes.";
+                             " bytes." +
+                             (swapped ? " " + std::to_string(swapped) +
+                                            " custom unit(s) in your army were saved as King's, "
+                                            "for a DS."
+                                      : std::string());
             } else {
                 g_save_msg = "Short write; the file is incomplete.";
                 g_save_msg_bad = true;
@@ -10221,6 +10297,25 @@ int g_bal_faction = 0;
 int g_bal_filter = 0;   // 0 all, 1 units, 2 buildings
 bool g_bal_speed_raw = false;   // docs/425 item 3: Speed as the stored value
 char g_bal_path[512] = "balance.json";
+// BR-0114: the balance buttons share g_bal_path, so the Save dialog opened
+// with the last file's extension ("balance.json" for an Entities.ebp). Each
+// button gives the name its own extension first; a name with another
+// extension of these (or none) is changed, anything else is left alone.
+void bal_path_ext(const char* ext) {
+    char* name = g_bal_path;
+    for (char* p = g_bal_path; *p; ++p)
+        if (*p == '/' || *p == '\\') name = p + 1;
+    char* dot = std::strrchr(name, '.');
+    if (dot) {
+        static const char* const kOurs[] = {".json", ".ebp", ".txt", ".nds"};
+        bool ours = false;
+        for (const char* k : kOurs) ours = ours || SDL_strcasecmp(dot, k) == 0;
+        if (!ours) return;
+        *dot = '\0';
+    }
+    const size_t len = std::strlen(g_bal_path);
+    if (len + std::strlen(ext) + 1 <= sizeof g_bal_path) std::strcat(g_bal_path, ext);
+}
 std::string g_bal_msg;
 bool g_bal_msg_bad = false;
 
@@ -11124,7 +11219,7 @@ void tab_balance_presets() {
     }
     ImGui::Spacing();
     ImGui::InputText("File", g_bal_path, sizeof g_bal_path);
-    if (ImGui::Button("Export my balance (.json)...")) {
+    if (ImGui::Button("Export my balance (.json)...") && (bal_path_ext(".json"), true)) {
         if (lb_pick_json_file(g_bal_path, (int)sizeof g_bal_path, 1)) {
             const std::string o = balance_file_text();
             FILE* f = std::fopen(g_bal_path, "wb");
@@ -11140,7 +11235,7 @@ void tab_balance_presets() {
     ImGui::SameLine();
     // The reverse of Import from ROM: this cartridge's own Entities.ebp with
     // your values written in.
-    if (ImGui::Button("Export as Entities.ebp...")) {
+    if (ImGui::Button("Export as Entities.ebp...") && (bal_path_ext(".ebp"), true)) {
         if (lb_pick_ebp_save_file(g_bal_path, (int)sizeof g_bal_path)) {
             char msg[320];
             g_bal_msg_bad = lb_balance_export_ebp(g_bal_path, msg, (int)sizeof msg) < 0;
@@ -11151,7 +11246,7 @@ void tab_balance_presets() {
                           "in it. Only what the Balance menus cover; presets are not.");
     ImGui::SameLine();
     // SG-0144: spells and the Gold Brick are not in Entities.ebp.
-    if (ImGui::Button("Export spells and Gold Brick as cheat codes...")) {
+    if (ImGui::Button("Export spells and Gold Brick as cheat codes...") && (bal_path_ext(".txt"), true)) {
         if (lb_pick_text_save_file(g_bal_path, (int)sizeof g_bal_path)) {
             char msg[320];
             g_bal_msg_bad = lb_balance_export_ar(g_bal_path, msg, (int)sizeof msg) < 0;
@@ -11164,7 +11259,7 @@ void tab_balance_presets() {
                           "them: they are in the game's code.");
     ImGui::SameLine();
     ImGui::BeginDisabled(lb_balance_custom_blocked() != nullptr);
-    if (ImGui::Button("Import my balance (.json)...")) {
+    if (ImGui::Button("Import my balance (.json)...") && (bal_path_ext(".json"), true)) {
         if (lb_pick_json_file(g_bal_path, (int)sizeof g_bal_path, 0)) {
             std::string s;
             if (FILE* f = std::fopen(g_bal_path, "rb")) {
@@ -12561,7 +12656,7 @@ extern "C" int lb_pick_pack_file(char* buf, int cap, int saving);   /* lb_filedl
 // else personal.
 const char* const kPackKeysRules[] = {
     "hotwire_mode", "hotwire_neutrals", "hotwire_transport", "emp_transports", "many_mines", "stun_cast",
-    "any_unit_repairs", "unique_heroes", "smart_move", "thunder_fix", "fast_path", "phantom_guard", "transport_release", "attack_boost_ranged",
+    "any_unit_repairs", "unique_heroes", "smart_move", "thunder_fix", "own_transports", "fast_path", "phantom_guard", "transport_release", "attack_boost_ranged",
     "fix_hotwired_healing", "own_hero_spells", "same_builders_from", "start_position", "gold_rush_target",
     nullptr};
 const char* const kPackKeysAi[] = {
@@ -15535,6 +15630,16 @@ extern "C" int lb_setting_thunder_fix(void) {
     }
     return forced >= 0 ? forced : (play_set().thunder_fix ? 1 : 0);
 }
+// SG-0169: Units Board Only Their Own Transports, this machine's choice
+// (LB_OWN_TRANSPORTS=0|1 forces it); a match runs lb_own_transports_live.
+extern "C" int lb_setting_own_transports(void) {
+    static int forced = -2;
+    if (forced == -2) {
+        const char* v = std::getenv("LB_OWN_TRANSPORTS");
+        forced = v ? (std::atoi(v) ? 1 : 0) : -1;
+    }
+    return forced >= 0 ? forced : (play_set().own_transports ? 1 : 0);
+}
 // SG-0131: Faster Pathfinding, this machine's choice (LB_FAST_PATH=0|1
 // forces it). What a match runs is lb_fast_path_live (lb_patches.cpp).
 extern "C" int lb_setting_fast_path(void) {
@@ -15559,6 +15664,7 @@ extern "C" int lb_rules2_local_flags(void) {
            (lb_setting_unique_heroes() ? LB_RULE2_UNIQUE_HEROES : 0) |
            (lb_setting_smart_move() ? LB_RULE2_SMART_MOVE : 0) |
            (lb_setting_thunder_fix() ? LB_RULE2_THUNDER_FIX : 0) |
+           (lb_setting_own_transports() ? LB_RULE2_OWN_TRANSPORTS : 0) |   // SG-0169
            (lb_setting_fast_path() ? LB_RULE2_FAST_PATH : 0);
 }
 
@@ -16665,6 +16771,7 @@ extern "C" const char* lb_net_lobby_options_json(void) {
     kv.push_back({"One of each hero", play_set().unique_heroes ? "On" : "Off"});               // docs/488
     kv.push_back({"Smarter unit movement", play_set().smart_move ? "On" : "Off"});             // docs/497
     kv.push_back({"Fix Thunder Hammer", play_set().thunder_fix ? "On" : "Off"});               // SG-0127
+    kv.push_back({"Units board only their own transports", play_set().own_transports ? "On" : "Off"});   // SG-0169
     kv.push_back({"Faster pathfinding", play_set().fast_path ? "On" : "Off"});                 // SG-0131
     kv.push_back({"AI rebuilds its hero", g_set.ai_hero_rebuild ? "On" : "Off"});
     kv.push_back({"AI builds more mines", g_set.ai_more_mines ? "On" : "Off"});

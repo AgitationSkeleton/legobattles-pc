@@ -376,7 +376,11 @@ def apply(runner_dir, imgui_dir):
             "    queue->count -= take;\n",
             "    queue->read = (queue->read + take) % kAudioCapacityFrames;\n"
             "    queue->count -= take;\n"
-            "    lb_cunits_audio_mix(output, requested);   /* legobattles-decomp: docs/448 */\n")
+            "    lb_cunits_audio_mix(output, requested);   /* legobattles-decomp: docs/448 */\n"
+            "    {   /* legobattles-decomp: LB_MUTE=1 (test runs): silence, same timing */\n"
+            "        static const bool lb_mute = std::getenv(\"LB_MUTE\") != nullptr;\n"
+            "        if (lb_mute) std::memset(stream, 0, static_cast<size_t>(len));\n"
+            "    }\n")
     replace(front, "void SDLCALL audio_callback(void* userdata, Uint8* stream, int len) {",
             "extern \"C\" void lb_cunits_audio_mix(int16_t* stereo, unsigned frames);   /* legobattles-decomp */\n"
             "void SDLCALL audio_callback(void* userdata, Uint8* stream, int len) {")

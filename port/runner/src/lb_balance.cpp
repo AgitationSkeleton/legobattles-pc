@@ -558,10 +558,13 @@ bool guest_ram(uint32_t a) { return a >= 0x02000000u && a < 0x02400000u; }
 
 // SG-0155: with Tournament Rules on, this machine plays (and as a host
 // sends) no edits of its own; the player's set is kept for later.
+// SG-0159/SG-0170: except the tournaments' Gold Brick, worth 400 bricks
+// instead of the game's 1000.
+constexpr int kTourneyGoldBrick = 400;
 std::vector<Edit>& own() {
-    static std::vector<Edit> none;
-    none.clear();
-    return lb_setting_tourney_rules() ? none : g_live;
+    static std::vector<Edit> tourney;
+    tourney.assign(1, Edit{kGlobalRecord, 0, kTourneyGoldBrick});
+    return lb_setting_tourney_rules() ? tourney : g_live;
 }
 std::vector<Edit>& active() {
     return g_play_on ? g_play : g_host_on ? g_host : own();
@@ -823,18 +826,22 @@ extern "C" int lb_balance_import_file(const char* path, char* msg, int msg_cap) 
         say("the game's own blueprint is not available yet (is a ROM loaded?)");
         return -1;
     }
-    if (mod.size() != van.size()) {
-        say("that blueprint is a different size (" + std::to_string(mod.size()) +
+    const uint32_t records_end = kFirstRecord + (uint32_t)kUnitRecords * kUnitSize +
+                                 (uint32_t)kAttackRecords * kAttackSize;
+    // BR-0113: only the stock records are read, so the two need not be the
+    // same size. Custom units append their blueprints to the game's own
+    // (docs/448), which made every stock-sized file "a different size".
+    if (mod.size() < records_end || van.size() < records_end) {
+        say("that blueprint is too short (" + std::to_string(mod.size()) +
             " bytes, the game's is " + std::to_string(van.size()) + ")");
         return -1;
     }
     g_live.clear();
     int values = 0, outside = 0;
     std::vector<int> per_field_units(64, 0), per_field_attacks(64, 0);
-    const uint32_t records_end = kFirstRecord + (uint32_t)kUnitRecords * kUnitSize +
-                                 (uint32_t)kAttackRecords * kAttackSize;
-    for (uint32_t i = 0; i < mod.size(); ++i)
-        if (i >= records_end && mod[i] != van[i]) ++outside;
+    const size_t common = mod.size() < van.size() ? mod.size() : van.size();
+    for (size_t i = records_end; i < common; ++i)
+        if (mod[i] != van[i]) ++outside;
     for (int rec = 0; rec < kUnitRecords + kAttackRecords; ++rec) {
         const uint32_t at = rec < kUnitRecords
             ? kFirstRecord + (uint32_t)rec * kUnitSize
