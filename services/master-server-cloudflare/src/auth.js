@@ -432,6 +432,41 @@ export class Accounts extends DurableObject {
              ORDER BY last_seen DESC LIMIT 15`, q, q, q, like, like).toArray();
         return json(200, { ok: true, accounts: rows });
       }
+      case '/internal/repost': {
+        // The accounts channel's posts once carried the sign-in address;
+        // re-edit them in batches (by created time) without it.
+        // Each copy's Discord status is reported; a 429 waits and retries.
+        const after = Number(body.after) || 0;
+        const rows = this.sql.exec("SELECT * FROM accounts WHERE created > ? AND (message != '' OR mirror != '') " +
+                                   'ORDER BY created LIMIT 8', after).toArray();
+        const total = this.one("SELECT COUNT(*) AS n FROM accounts").n;
+        const report = [];
+        const m = String(this.env.MIRROR_CHANNEL || '');
+        const tryPatch = async (ch, id, msg) => {
+          for (let i = 0; i < 4; i++) {
+            const r = await fetch(`${this.env.DISCORD_API_BASE || DISCORD}/channels/${ch}/messages/${id}`, {
+              method: 'PATCH', body: JSON.stringify(msg),
+              headers: { Authorization: 'Bot ' + this.env.LEVELS_BOT_TOKEN, 'Content-Type': 'application/json' } }).catch(() => null);
+            if (!r) return 'net';
+            if (r.status !== 429) return r.status + (r.ok ? '' : ' ' + (await r.text().catch(() => '')).slice(0, 120));
+            const d = await r.json().catch(() => ({}));
+            await new Promise((res) => setTimeout(res, Math.ceil((Number(d.retry_after) || 1) * 1000) + 250));
+          }
+          return '429';
+        };
+        for (const a of rows) {
+          const msg = accountMessage(a, a.banned ? 'Banned.' : 'New account: first sign-in with Discord.');
+          const e = { uid: a.uid };
+          if (a.message) {
+            e.own = await tryPatch(this.env.ACCOUNTS_CHANNEL, a.message, msg);
+            if (!String(e.own).startsWith('200') && !a.mirror && m) e.own_in_mirror = await tryPatch(m, a.message, msg);
+          }
+          if (a.mirror && m) e.mirror = await tryPatch(m, a.mirror, msg);
+          report.push(e);
+        }
+        return json(200, { ok: true, accounts: total, edited: rows.length, report,
+                           next: rows.length ? rows[rows.length - 1].created : 0 });
+      }
       case '/internal/ban': return this.ban(body, true, now);
       case '/internal/unban': return this.ban(body, false, now);
       case '/internal/list': {
@@ -550,7 +585,6 @@ function accountMessage(a, note) {
         { name: 'Discord', value: discordWho(a.sub, a.username, a.name), inline: true },
         { name: 'Account id', value: `\`${a.uid}\``, inline: true },
         { name: 'Country', value: (a.first_country || '?') + (a.last_country && a.last_country !== a.first_country ? ` (now ${a.last_country})` : ''), inline: true },
-        { name: 'IP address', value: `\`${a.first_ip || '?'}\`` + (a.last_ip && a.last_ip !== a.first_ip ? `\nnow \`${a.last_ip}\`` : ''), inline: true },
       ],
       timestamp: new Date(a.created || Date.now()).toISOString(),
       footer: { text: 'LEGO Battles PC accounts' + flag },

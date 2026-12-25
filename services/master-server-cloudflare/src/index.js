@@ -1012,6 +1012,13 @@ export class Directory extends DurableObject {
       if (!this.env.SCORES) return json(503, { ok: false, error: 'scores not configured' });
       return this.scoresCall('/internal/remove-name', { name: String(body.name || '') });
     }
+    // The accounts channel's old posts, re-edited without the sign-in
+    // address: {after} is the last batch's `next` (0 to start).
+    if (request.method === 'POST' && path === '/admin/accounts/repost') {
+      if (!this.env.ACCOUNTS) return json(503, { ok: false, error: 'accounts not configured' });
+      return this.env.ACCOUNTS.get(this.env.ACCOUNTS.idFromName('accounts'))
+        .fetch('https://accounts/internal/repost', { method: 'POST', body: JSON.stringify({ after: Number(body.after) || 0 }) });
+    }
     if (path === '/admin/close') {
       const ok = this.lobbies.delete(String(body.code || '').toUpperCase());
       await this.save();
